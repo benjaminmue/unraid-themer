@@ -529,6 +529,7 @@ require_once "$docroot/plugins/unraid.themer/include/svg.php";   // themer_sanit
 require_once "$docroot/plugins/unraid.themer/include/asset.php"; // themer_read_server_image()
 require_once "$docroot/plugins/unraid.themer/include/fetch.php"; // themer_fetch()
 require_once "$docroot/plugins/unraid.themer/include/css.php";   // themer_sanitize_css()
+require_once "$docroot/plugins/unraid.themer/include/store.php"; // themer_store_verify(), themer_remove_button()
 
 
 $name        = "unraid.themer";
@@ -641,10 +642,12 @@ function themer_store_index($store_base) {
     return $err ? null : (@json_decode($raw, true) ?: null);
 }
 
-// download + sanitise a theme into the presets folder; returns "" or an error
-function themer_fetch_theme($url, $flash, $webroot) {
+// download + sanitise a theme into the presets folder; returns "" or an error.
+// A store download passes its index entry and must match the listed checksum.
+function themer_fetch_theme($url, $flash, $webroot, $entry = null) {
     [$raw, $err] = themer_fetch($url, 512 * 1024);
     if ($err) return $err;
+    if ($entry !== null && ($err = themer_store_verify($raw, $entry))) return $err;
     [$clean, $err] = themer_sanitize_css($raw);
     if ($err) return $err;
     $stem = preg_replace('/[^a-z0-9_-]/', '', strtolower(pathinfo((string) parse_url($url, PHP_URL_PATH), PATHINFO_FILENAME)));
@@ -998,9 +1001,12 @@ if ($_POST && isset($_POST['IMPORT_URL'])) {
 
 // --- GET A THEME FROM THE STORE (theme store, mode B) ---
 if ($_POST && isset($_POST['store_get'])) {
-    $file = preg_replace('/[^A-Za-z0-9_.-]/', '', $_POST['store_get']);
-    if ($file !== '' && substr($file, -4) === '.css') {
-        $err = themer_fetch_theme("$store_base/$file", $flash, $webroot);
+    $file  = (string) $_POST['store_get'];
+    $entry = themer_store_entry(themer_store_index($store_base), $file);
+    if ($entry === null) {
+        $msg = "Store download rejected: the store does not list that theme, or is unreachable.";
+    } else {
+        $err = themer_fetch_theme("$store_base/$file", $flash, $webroot, $entry);
         $msg = $err
             ? "Store download rejected — $err."
             : "Added \"" . pathinfo($file, PATHINFO_FILENAME) . "\" from the store. Pick it in the dropdown and Apply.";
@@ -1025,7 +1031,7 @@ if ($_POST && isset($_POST['store_update'])) {
         if ($known && $known['source'] === $t['sha256']) continue;          // already current
         // an edited copy is the user's, not ours: leave it and say so
         if ($known && $known['installed'] !== hash_file('sha256', $local)) { $edited[] = $stem; continue; }
-        $err = themer_fetch_theme("$store_base/{$t['file']}", $flash, $webroot);
+        $err = themer_fetch_theme("$store_base/{$t['file']}", $flash, $webroot, $t);
         if ($err) $failed[] = $stem; else $done[] = $stem;
     }
     $parts = [];
@@ -1134,7 +1140,7 @@ if (!empty($store_index['themes'])) {
         if (!$ins) {
             $b = "<button type='submit' name='store_get' value='" . htmlspecialchars($t['file']) . "' style='$btnStore'>Get</button>";
         } elseif ($onflash) {
-            $b = "<button type='submit' name='remove_preset' value='$stem' onclick='return confirm(\"Uninstall $stem?\")' style='$btnStore'>Uninstall</button>";
+            $b = themer_remove_button($stem, "Uninstall", "Uninstall", $btnStore);
         } else {
             $b = "<button type='button' disabled style='$btnStore'>Installed</button>";
         }
@@ -1172,9 +1178,8 @@ $orphans = array_values(array_diff($user_presets, array_keys($store_stems)));
 if ($orphans) {
     $addedHtml = "";
     foreach ($orphans as $up) {
-        $lbl = htmlspecialchars(ucwords(str_replace(['-', '_'], ' ', $up)));
-        $val = htmlspecialchars($up);
-        $addedHtml .= "<button type='submit' name='remove_preset' value='$val' onclick='return confirm(\"Remove $val?\")' style='$btn margin:0 6px 6px 0;'>$lbl &times;</button>";
+        $lbl = ucwords(str_replace(['-', '_'], ' ', $up));
+        $addedHtml .= themer_remove_button($up, "$lbl \u{00D7}", "Remove", "$btn margin:0 6px 6px 0;");
     }
     $addedHtml .= "<br><span>Themes you imported by URL that aren't in the store. Click to remove.</span>";
 } else {
@@ -1193,7 +1198,7 @@ foreach (@file("$webroot/blocked-themes", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPT
     $val = htmlspecialchars($stem, ENT_QUOTES);
     $blockedHtml .= "<br><span style='color:var(--orange, #e68a00)'>Not loaded: <strong>$val</strong> ("
                   . htmlspecialchars($why) . "). It breaks the current theme rules; get a current version from the store or remove it.</span> "
-                  . "<button type='submit' name='remove_preset' value='$val' onclick='return confirm(\"Remove $val?\")' style='$btn margin:0 0 0 6px;'>Remove</button>";
+                  . themer_remove_button($stem, "Remove", "Remove", "$btn margin:0 0 0 6px;");
 }
 $addedHtml .= $blockedHtml;
 ?>
@@ -1218,6 +1223,14 @@ $(function () {
 </script>
 <?php endif; ?>
 
+<script>
+// Remove / Uninstall buttons carry their question in data-confirm. It is read
+// as plain text, so a theme's file name never lands in an inline handler.
+document.addEventListener('click', function (e) {
+  var b = e.target && e.target.closest ? e.target.closest('button[data-confirm]') : null;
+  if (b && !confirm(b.getAttribute('data-confirm'))) { e.preventDefault(); e.stopPropagation(); }
+}, true);   // capture: decided before any other click handler sees the button
+</script>
 <style>#ut-contrast{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 2px;max-width:820px;}#ut-contrast .ut-cc{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;font-size:12px;border:1px solid rgba(128,128,128,0.35);}#ut-contrast .ut-cc.bad{border-color:#e0533d;}#ut-contrast .ut-cc.bad strong{color:#e0533d;}#ut-contrast .ut-cc i{display:inline-flex;align-items:center;justify-content:center;width:22px;height:18px;font-style:normal;font-size:11px;border:1px solid rgba(128,128,128,0.35);}</style>
 <style>@media (min-width:769px){#displaybox .content dl{grid-template-columns:250px 1fr !important;gap:1rem 1.5rem !important;}#displaybox .content dt{text-align:left !important;}}#displaybox .content input.ut-hex{width:78px !important;max-width:78px !important;}</style>
 
@@ -1629,17 +1642,8 @@ if ($_POST && isset($_POST['SAVE_ICONS'])) {
     $newmap = [];
     $errs = [];
     foreach ($FLAT as $key => $e) {
-        // an uploaded SVG file for this slot wins over the text field
-        $up = $_FILES["up_$key"] ?? null;
-        if ($up && !empty($up['tmp_name']) && is_uploaded_file($up['tmp_name'])) {
-            [$clean, $err] = themer_sanitize_svg(file_get_contents($up['tmp_name']));
-            if ($err) { $errs[] = "{$e[0]}: $err"; continue; }
-            @mkdir($ov_dir_f, 0755, true); @mkdir($ov_dir_w, 0755, true);
-            file_put_contents("$ov_dir_f/$key.svg", $clean);
-            @copy("$ov_dir_f/$key.svg", "$ov_dir_w/$key.svg");
-            $newmap[$key] = 'upload';
-            continue;
-        }
+        // an uploaded SVG arrives as pasted markup: js/themer-icons.js reads the
+        // file in the browser, the form itself is a plain urlencoded POST
         $src = trim($_POST["ov_$key"] ?? '');
         if ($src === '') { @unlink("$ov_dir_f/$key.svg"); @unlink("$ov_dir_w/$key.svg"); continue; }
         [$target, $err] = themer_resolve_icon($key, $src, $ctx);
@@ -1792,7 +1796,7 @@ and tinted with the theme color, so single-color line icons work best.
         <button type="button" class="ut-pick" title="Pick from the icon grid" onclick="utOpenPicker('<?= htmlspecialchars($key) ?>')"><span></span></button>
         <button type="button" class="ut-pick ut-up" title="Upload an SVG file" onclick="document.getElementById('up_<?= htmlspecialchars($key) ?>').click()"><span></span></button>
         <button type="button" class="ut-pick ut-clr" title="Reset this slot to the icon-set default" onclick="utClearSlot('<?= htmlspecialchars($key) ?>')"><span></span></button>
-        <input type="file" id="up_<?= htmlspecialchars($key) ?>" name="up_<?= htmlspecialchars($key) ?>" accept=".svg,image/svg+xml" style="display:none" onchange="utUploadPrev(this,'<?= htmlspecialchars($key) ?>')">
+        <input type="file" id="up_<?= htmlspecialchars($key) ?>" accept=".svg,image/svg+xml" style="display:none" onchange="utUploadPrev(this,'<?= htmlspecialchars($key) ?>')">
         <input type="text" name="ov_<?= htmlspecialchars($key) ?>" list="ut-bundled"
                value="<?= htmlspecialchars($src) ?>" spellcheck="false"
                placeholder="<?= htmlspecialchars($def) ?>"
@@ -20481,6 +20485,52 @@ foreach (['overrides' => 65536, 'bg' => THEMER_IMAGE_MAX, 'logo' => THEMER_IMAGE
     }
 }
 exit($failed ? 1 : 0);
+]]>
+</INLINE>
+</FILE>
+
+<FILE Name="/usr/local/emhttp/plugins/unraid.themer/include/store.php">
+<INLINE>
+<![CDATA[<?php
+/* Themes added from the store or by URL: which registry entry a download
+ * belongs to, whether the file that arrived is the one the registry lists,
+ * and the buttons that remove such a theme again.
+ *
+ * test/test_store_rules.py runs these against tampered downloads, broken
+ * index entries and hostile file names. */
+
+// A registry file name: it ends up in a download URL and a flash path.
+const THEMER_STORE_FILE = '/^[a-z0-9-]+\.css$/';
+
+// The index entry for $file, or null when the index does not list it (or is
+// missing, or the entry's name is not a plain registry file name).
+function themer_store_entry($index, $file) {
+    foreach ((is_array($index) ? ($index['themes'] ?? []) : []) as $t) {
+        $f = is_array($t) ? ($t['file'] ?? null) : null;
+        if (is_string($f) && $f === $file && preg_match(THEMER_STORE_FILE, $f)) return $t;
+    }
+    return null;
+}
+
+// "" when $raw is byte for byte the file the index entry describes, otherwise
+// why not. The index and the file are separate requests; a file that changed
+// in between, arrived cut short or was swapped does not match its checksum.
+function themer_store_verify($raw, $entry) {
+    $want = is_array($entry) && is_string($entry['sha256'] ?? null) ? strtolower($entry['sha256']) : '';
+    if (!preg_match('/^[0-9a-f]{64}$/', $want)) return "the store index has no checksum for it";
+    if (!hash_equals($want, hash('sha256', (string) $raw))) return "the download does not match its checksum in the store index";
+    return "";
+}
+
+// A submit button that removes the user-added theme $stem after a confirm.
+// The file name comes from the flash drive, so it only ever appears as
+// escaped attribute text: the question sits in data-confirm and the page
+// script reads it as a string, never inside an inline handler.
+function themer_remove_button($stem, $text, $verb, $style) {
+    $e = fn($s) => htmlspecialchars((string) $s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    return "<button type='submit' name='remove_preset' value='" . $e($stem) . "'"
+        . " data-confirm='" . $e("$verb $stem?") . "' style='" . $e($style) . "'>" . $e($text) . "</button>";
+}
 ]]>
 </INLINE>
 </FILE>
