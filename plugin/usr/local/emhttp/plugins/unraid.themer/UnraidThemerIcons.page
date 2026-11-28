@@ -297,17 +297,8 @@ if ($_POST && isset($_POST['SAVE_ICONS'])) {
     $newmap = [];
     $errs = [];
     foreach ($FLAT as $key => $e) {
-        // an uploaded SVG file for this slot wins over the text field
-        $up = $_FILES["up_$key"] ?? null;
-        if ($up && !empty($up['tmp_name']) && is_uploaded_file($up['tmp_name'])) {
-            [$clean, $err] = themer_sanitize_svg(file_get_contents($up['tmp_name']));
-            if ($err) { $errs[] = "{$e[0]}: $err"; continue; }
-            @mkdir($ov_dir_f, 0755, true); @mkdir($ov_dir_w, 0755, true);
-            file_put_contents("$ov_dir_f/$key.svg", $clean);
-            @copy("$ov_dir_f/$key.svg", "$ov_dir_w/$key.svg");
-            $newmap[$key] = 'upload';
-            continue;
-        }
+        // an uploaded SVG arrives as pasted markup: js/themer-icons.js reads the
+        // file in the browser, the form itself is a plain urlencoded POST
         $src = trim($_POST["ov_$key"] ?? '');
         if ($src === '') { @unlink("$ov_dir_f/$key.svg"); @unlink("$ov_dir_w/$key.svg"); continue; }
         [$target, $err] = themer_resolve_icon($key, $src, $ctx);
@@ -460,7 +451,7 @@ and tinted with the theme color, so single-color line icons work best.
         <button type="button" class="ut-pick" title="Pick from the icon grid" onclick="utOpenPicker('<?= htmlspecialchars($key) ?>')"><span></span></button>
         <button type="button" class="ut-pick ut-up" title="Upload an SVG file" onclick="document.getElementById('up_<?= htmlspecialchars($key) ?>').click()"><span></span></button>
         <button type="button" class="ut-pick ut-clr" title="Reset this slot to the icon-set default" onclick="utClearSlot('<?= htmlspecialchars($key) ?>')"><span></span></button>
-        <input type="file" id="up_<?= htmlspecialchars($key) ?>" name="up_<?= htmlspecialchars($key) ?>" accept=".svg,image/svg+xml" style="display:none" onchange="utUploadPrev(this,'<?= htmlspecialchars($key) ?>')">
+        <input type="file" id="up_<?= htmlspecialchars($key) ?>" accept=".svg,image/svg+xml" style="display:none" onchange="utUploadPrev(this,'<?= htmlspecialchars($key) ?>')">
         <input type="text" name="ov_<?= htmlspecialchars($key) ?>" list="ut-bundled"
                value="<?= htmlspecialchars($src) ?>" spellcheck="false"
                placeholder="<?= htmlspecialchars($def) ?>"
